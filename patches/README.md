@@ -32,4 +32,4 @@ The patched `mtkclient/Library/Port.py` SHA-256 on the tested unit is
 `4c0c862635e6264aab14f82d979b330798b257b6685b527fb70d549971d73ace`.
 
 License: **GPL-3.0**, as a derivative of mtkclient. The rest of this
-repository's original scripts are MIT; the guide text is CC BY-SA 4.0.
+repository's original text and scripts are CC0 1.0.
