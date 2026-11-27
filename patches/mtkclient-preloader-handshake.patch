@@ -1,0 +1,90 @@
+--- a/mtkclient/Library/Port.py
++++ b/mtkclient/Library/Port.py
+@@ -49,7 +49,7 @@
+         else:
+             self.__logger.setLevel(logging.INFO)
+ 
+-    def wait_for_device(self, max_attempts=300, interval=2, wait=True):
++    def wait_for_device(self, max_attempts=300, interval=0.05, wait=True):
+         # Retry loop - wait for the device to be plugged in (BROM) instead of failing immediately
+         for attempt in range(max_attempts):
+             try:
+@@ -191,7 +191,69 @@
+         self.info("Handshake failed after retries")
+         return False
+ 
++    def _run_handshake_for_pid(self):
++        """OPPO/Realme preloaders (22d9:0006) do not speak the BROM lockstep handshake.
++
++        They emit an ASCII "READY" banner on connect and answer any unexpected byte
++        with (byte + 1) and a resync to position 0 -- which the stock run_handshake()
++        reads as a failure and then desynchronises on the 5-byte banner.
++        """
++        try:
++            pid = self.cdc.pid
++        except Exception:
++            pid = None
++        if pid == 0x0006:
++            return self.run_preloader_handshake()
++        return self.run_handshake()
++
++    def run_preloader_handshake(self, retries=30):
++        """Stream-tolerant handshake for MTK CDC-ACM preloaders (READY banner).
++
++        Never read fewer bytes than the packet, never wait for a per-byte echo, and
++        search the returned stream for the inverted burst instead of assuming an offset.
++        """
++        ep_out = self.cdc.EP_OUT.write
++        ep_in = self.cdc.EP_IN.read
++        try:
++            self.cdc.set_line_coding(921600, 0, 8, 1)
++            self.cdc.setcontrollinestate(rts=True)
++            self.cdc.setcontrollinestate(dtr=True)
++        except Exception as err:
++            self.debug("line coding: %s" % str(err))
++        startcmd = b"\xa0\x0a\x50\x05"
++        want = bytes(~b & 0xFF for b in startcmd)  # 5f f5 af fa
++        for _ in range(retries):
++            for _ in range(4):  # drain READY banner / stale bytes with a large buffer
++                try:
++                    if not ep_in(512, timeout=50):
++                        break
++                except Exception:
++                    break
++            try:
++                ep_out(startcmd)
++            except Exception as err:
++                self.debug("burst write failed: %s" % str(err))
++                continue
++            buf = b""
++            t0 = time.time()
++            while time.time() - t0 < 0.25:
++                try:
++                    chunk = ep_in(512, timeout=50)
++                except Exception:
++                    break
++                if not chunk:
++                    continue
++                buf += bytes(chunk)
++                if want in buf:
++                    self.info("Device detected :)")
++                    return True
++        return False
++
+     def handshake(self, maxtries=None, loop=0):
++        # DAHandler.connect may already have claimed USB without synchronizing.
++        # A claimed interface still needs the protocol handshake.
++        if self.cdc.connected:
++            return self._run_handshake_for_pid()
+         counter = 0
+ 
+         while not self.cdc.connected:
+@@ -199,7 +261,7 @@
+                 if maxtries is not None and counter == maxtries:
+                     break
+                 counter += 1
+-                if self.wait_for_device(max_attempts=1, wait=False) and self.run_handshake():
++                if self.wait_for_device(max_attempts=1, wait=False) and self._run_handshake_for_pid():
+                     return True
+                 else:
+                     if loop == 5:
